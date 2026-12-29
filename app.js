@@ -82,6 +82,7 @@
           !numberOf(entry.minutes) || !Number.isInteger(entry.count) || entry.count < 1 || entry.count > 10000 ||
           typeof entry.reason !== "string" || typeof entry.note !== "string" ||
           !Number.isFinite(entry.timestamp) || entry.timestamp < 0 ||
+          !Number.isFinite(new Date(entry.timestamp).getTime()) ||
           entry.note.length > 2000 || entry.reason.length > 100 ||
           entry.id.length > 128 || entry.name.length > 320 || entry.category.length > 240) {
         throw new Error("The backup contains an invalid activity entry.");
@@ -477,8 +478,8 @@
         `This browser has ${localData.entries.length} local entr${localData.entries.length === 1 ? "y" : "ies"}. Copy them into ${signedInUser}'s account? Existing account entries are kept; duplicate entry IDs are skipped. Cancel keeps those records only in this browser.`
       );
       if (accepted) {
-        const merged = mergeData(accountData, localData);
         try {
+          const merged = mergeData(accountData, localData);
           const result = await apiRequest("save", {
             method: "POST",
             body: { data: merged, revision: dataRevision }

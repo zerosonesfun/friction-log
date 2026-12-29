@@ -100,6 +100,7 @@ function database(): PDO
             attempts INTEGER NOT NULL
         );'
     );
+    $db->exec('CREATE INDEX IF NOT EXISTS idx_rate_limits_window_start ON rate_limits(window_start)');
     $columns = $db->query('PRAGMA table_info(user_data)')->fetchAll();
     if (!in_array('revision', array_column($columns, 'name'), true)) {
         $db->exec('ALTER TABLE user_data ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
@@ -130,6 +131,10 @@ function checkRate(PDO $db, string $purpose, int $limit, int $window): void
 {
     $key = rateKey($db, $purpose);
     $now = time();
+    if (random_int(1, 100) === 1) {
+        $cleanup = $db->prepare('DELETE FROM rate_limits WHERE window_start < ?');
+        $cleanup->execute([$now - 86400]);
+    }
     $stmt = $db->prepare(
         'INSERT INTO rate_limits (rate_key, window_start, attempts) VALUES (:key, :now, 1)
          ON CONFLICT(rate_key) DO UPDATE SET
@@ -241,7 +246,8 @@ function validateData(mixed $value): array
             !is_string($entry['reason'] ?? null) || strlen($entry['reason']) > 100 ||
             !is_string($entry['note'] ?? null) || strlen($entry['note']) > 2000 ||
             (!is_int($entry['timestamp'] ?? null) && !is_float($entry['timestamp'] ?? null)) ||
-            $entry['timestamp'] < 0 || strlen($entry['id']) > 128 ||
+            !is_finite((float)$entry['timestamp']) || $entry['timestamp'] < 0 ||
+            $entry['timestamp'] > 8640000000000000 || strlen($entry['id']) > 128 ||
             strlen($entry['name']) > 320 || strlen($entry['category']) > 240) {
             respond(422, ['error' => 'Activity data contains an invalid entry.']);
         }
