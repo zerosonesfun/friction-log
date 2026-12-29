@@ -23,6 +23,9 @@
     </nav>
     <div class="top-actions">
       <span class="shortcut-hint" title="Works while this browser tab is active">⌥ ⇧ Space</span>
+      <button class="button button-secondary account-action" id="account-open" type="button">Sign in</button>
+      <span class="account-name" id="account-name" hidden></span>
+      <button class="button button-secondary" id="account-logout" type="button" hidden>Sign out</button>
       <button class="button button-primary quick-open" id="quick-open" type="button"><span aria-hidden="true">+</span> Quick Log</button>
     </div>
   </header>
@@ -198,16 +201,45 @@
         </section>
       </div>
       <aside class="privacy-note">
-        <p class="eyebrow">LOCAL BY DESIGN</p>
-        <p><strong>Your data stays in this browser. It is not uploaded to a server.</strong> Friction Log has no account, analytics or cloud connection. Clearing browser data or changing devices may remove access to your records unless you export a backup.</p>
+        <p class="eyebrow" id="privacy-eyebrow">LOCAL BY DESIGN</p>
+        <p id="privacy-copy"><strong>Your data stays in this browser. It is not uploaded to a server.</strong> Clearing browser data or changing devices may remove access to your records unless you export a backup.</p>
       </aside>
     </section>
   </main>
 
   <footer class="app-footer">
     <span>Friction Log <span class="footer-divider">/</span> A small tool for the work around the work.</span>
-    <span>Local data only</span>
+    <span id="footer-storage-mode">Local data only</span>
   </footer>
+
+  <dialog id="auth-dialog" aria-labelledby="auth-title">
+    <div class="dialog-frame auth-frame">
+      <div class="dialog-header">
+        <div>
+          <p class="eyebrow">PRIVATE ACCOUNT</p>
+          <h2 id="auth-title">Sign in</h2>
+        </div>
+        <button type="button" class="icon-button" id="auth-close" aria-label="Close sign in">×</button>
+      </div>
+      <form id="auth-form" class="auth-form">
+        <label>Username
+          <input id="auth-username" name="username" type="text" minlength="3" maxlength="32" pattern="[A-Za-z0-9_\-]+" autocomplete="username" required>
+        </label>
+        <label>Password
+          <input id="auth-password" name="password" type="password" minlength="12" maxlength="128" autocomplete="current-password" required>
+        </label>
+        <label class="auth-trap" aria-hidden="true">Leave this field empty
+          <input id="auth-website" name="website" type="text" tabindex="-1" autocomplete="off">
+        </label>
+        <p class="auth-help" id="auth-help">Accounts use a username and password. There is no email address or password recovery, so keep a backup.</p>
+        <p class="auth-status" id="auth-status" role="status" aria-live="polite"></p>
+        <div class="dialog-actions">
+          <button type="button" class="text-button" id="auth-switch">Need an account? Sign up</button>
+          <button type="submit" class="button button-primary" id="auth-submit">Sign in</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
 
   <dialog id="quick-dialog" aria-labelledby="quick-title">
     <div class="dialog-frame">

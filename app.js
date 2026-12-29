@@ -2,6 +2,8 @@
 
 (() => {
   const STORAGE_KEY = "friction-log-data";
+  const MIGRATION_KEY = "friction-log-local-migration";
+  const API_URL = "api.php";
   const DATA_VERSION = 1;
   const CATEGORIES = [
     "Manager follow-up", "Requisition rework", "Interview coordination",
@@ -111,17 +113,15 @@
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw === null) {
-        const fresh = blankData();
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
-        return { data: fresh, blocked: false, issue: "" };
+        return { data: blankData(), blocked: false, issue: "", exists: false };
       }
       try {
-        return { data: validateData(JSON.parse(raw)), blocked: false, issue: "" };
+        return { data: validateData(JSON.parse(raw)), blocked: false, issue: "", exists: true };
       } catch {
-        return { data: blankData(), blocked: true, issue: "Stored data could not be read. It has not been overwritten. Restore a valid backup or explicitly start fresh to continue." };
+        return { data: blankData(), blocked: true, issue: "Stored data could not be read. It has not been overwritten. Restore a valid backup or explicitly start fresh to continue.", exists: true };
       }
     } catch {
-      return { data: blankData(), blocked: false, issue: "Browser storage is unavailable. Changes may not persist; check your browser's privacy or storage settings." };
+      return { data: blankData(), blocked: false, issue: "Browser storage is unavailable. Changes may not persist; check your browser's privacy or storage settings.", exists: false };
     }
   }
 
@@ -129,6 +129,10 @@
   let state = loaded.data;
   let storageBlocked = loaded.blocked;
   let storageIssue = loaded.issue;
+  let storageMode = "local";
+  let apiAvailable = false;
+  let csrfToken = "";
+  let signedInUser = "";
   let lastDeleted = null;
   let sortDescending = true;
   let toastTimer;
@@ -147,6 +151,11 @@
   }
   function renderStorageWarning() {
     const box = $("#storage-warning");
+    if (storageMode === "locked") {
+      box.textContent = storageIssue || "Your account database is temporarily unavailable. Account records have not been replaced with browser data.";
+      box.hidden = false;
+      return;
+    }
     if (storageBlocked) {
       box.innerHTML = `${escapeHtml(storageIssue)} <button type="button" id="start-fresh">Start fresh (replace stored data)</button>`;
       box.hidden = false;
@@ -155,14 +164,22 @@
     box.textContent = storageIssue;
     box.hidden = !storageIssue;
   }
-  function persist(candidate) {
+  async function persist(candidate) {
+    if (storageMode === "locked") {
+      showError("Account storage is unavailable. Your activity was not saved.");
+      return false;
+    }
     if (storageBlocked) {
       showError("Changes are paused until you restore a valid backup or explicitly start fresh. The stored data remains untouched.");
       return false;
     }
     try {
       const normalized = validateData(candidate);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+      if (storageMode === "sqlite") {
+        await apiRequest("save", { method: "POST", body: { data: normalized } });
+      } else {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+      }
       state = normalized;
       storageIssue = "";
       renderStorageWarning();
@@ -170,17 +187,19 @@
       renderAll();
       return true;
     } catch (error) {
-      storageIssue = "Could not save to this browser. Check available storage and try again.";
+      storageIssue = storageMode === "sqlite"
+        ? "Could not save to your account database. Check your connection and try again."
+        : "Could not save to this browser. Check available storage and try again.";
       renderStorageWarning();
-      showError(error instanceof Error && error.message.includes("invalid") ? error.message : storageIssue);
+      showError(error instanceof Error && error.message !== "Failed to fetch" ? error.message : storageIssue);
       return false;
     }
   }
-  function update(mutator, message) {
+  async function update(mutator, message) {
     const next = clone(state);
     try {
       mutator(next);
-      const saved = persist(next);
+      const saved = await persist(next);
       if (saved && message) showToast(message);
       return saved;
     } catch (error) {
@@ -352,6 +371,236 @@
     $$(".nav-link").forEach((button) => button.classList.toggle("active", button.dataset.page === page));
   }
 
+  async function apiRequest(action, options = {}) {
+    const method = options.method || "GET";
+    const headers = { Accept: "application/json" };
+    if (method === "POST") {
+      headers["Content-Type"] = "application/json";
+      headers["X-CSRF-Token"] = csrfToken;
+    }
+    let response;
+    try {
+      response = await fetch(`${API_URL}?action=${encodeURIComponent(action)}`, {
+        method,
+        credentials: "same-origin",
+        headers,
+        body: method === "POST" ? JSON.stringify(options.body || {}) : undefined
+      });
+    } catch {
+      throw new Error("Could not reach the PHP account service.");
+    }
+    let payload;
+    try { payload = await response.json(); }
+    catch { throw new Error("The account service did not return JSON. Serve this app through PHP hosting to use accounts."); }
+    if (!response.ok) {
+      const error = new Error(payload.error || "The account request failed.");
+      error.status = response.status;
+      error.payload = payload;
+      throw error;
+    }
+    return payload;
+  }
+  function hasLocalRecords(data) {
+    return data.entries.length > 0 || data.activities.some((activity) => !activity.isDefault);
+  }
+  function migrationMarker(user) {
+    try { return localStorage.getItem(`${MIGRATION_KEY}-${user.toLocaleLowerCase()}`); }
+    catch { return null; }
+  }
+  function setMigrationMarker(user, value) {
+    try { localStorage.setItem(`${MIGRATION_KEY}-${user.toLocaleLowerCase()}`, value); }
+    catch { /* Account storage remains authoritative when browser storage is unavailable. */ }
+  }
+  function clearBrowserData() {
+    try { localStorage.removeItem(STORAGE_KEY); }
+    catch { /* Keep signed-in data in SQLite even if local cleanup is unavailable. */ }
+  }
+  function mergeData(accountData, localData) {
+    const merged = clone(accountData);
+    const activityNames = new Set(merged.activities.map((activity) => activity.name.toLocaleLowerCase()));
+    localData.activities.forEach((activity) => {
+      if (!activityNames.has(activity.name.toLocaleLowerCase())) {
+        merged.activities.push(activity);
+        activityNames.add(activity.name.toLocaleLowerCase());
+      }
+    });
+    const entryIds = new Set(merged.entries.map((entry) => entry.id));
+    localData.entries.forEach((entry) => {
+      if (!entryIds.has(entry.id)) merged.entries.push(entry);
+    });
+    return validateData(merged);
+  }
+  async function finishAuthentication(payload) {
+    csrfToken = payload.csrf;
+    signedInUser = payload.username;
+    storageMode = "sqlite";
+    storageBlocked = false;
+    storageIssue = "";
+    let accountData = payload.data ? validateData(payload.data) : blankData();
+    const localData = state;
+    const marker = migrationMarker(signedInUser);
+    if (hasLocalRecords(localData) && marker !== "done" && marker !== "declined") {
+      const accepted = window.confirm(
+        `This browser has ${localData.entries.length} local entr${localData.entries.length === 1 ? "y" : "ies"}. Copy them into ${signedInUser}'s account? Existing account entries are kept; duplicate entry IDs are skipped. Cancel keeps those records only in this browser.`
+      );
+      if (accepted) {
+        const merged = mergeData(accountData, localData);
+        try {
+          await apiRequest("save", { method: "POST", body: { data: merged } });
+          accountData = merged;
+          clearBrowserData();
+          setMigrationMarker(signedInUser, "done");
+          showToast("Browser records copied to your account.");
+        } catch {
+          storageIssue = "Signed in, but browser records were not copied. They remain on this device; try again after checking the connection.";
+          showError(storageIssue);
+        }
+      } else {
+        setMigrationMarker(signedInUser, "declined");
+      }
+    } else if (marker === "done") {
+      clearBrowserData();
+    }
+    state = accountData;
+    renderAuthControls();
+    renderAll();
+    if ($("#auth-dialog").open) $("#auth-dialog").close();
+  }
+  function renderAuthControls() {
+    const signedIn = storageMode === "sqlite";
+    $("#account-open").hidden = signedIn;
+    $("#account-name").hidden = !signedIn;
+    $("#account-name").textContent = signedIn ? signedInUser : "";
+    $("#account-logout").hidden = !signedIn;
+    $("#footer-storage-mode").textContent = signedIn ? "Account data · SQLite" : "Local data only";
+    $("#privacy-eyebrow").textContent = signedIn ? "ACCOUNT STORAGE" : "LOCAL BY DESIGN";
+    $("#privacy-copy").innerHTML = signedIn
+      ? "<strong>Signed-in records are stored in this site's SQLite database.</strong> They are sent only to this server over HTTPS. The hosting provider can access server data. Keep regular JSON backups."
+      : "<strong>Your data stays in this browser. It is not uploaded to a server.</strong> Clearing browser data or changing devices may remove access to your records unless you export a backup.";
+  }
+  async function initializeAccountMode() {
+    try {
+      const session = await apiRequest("session");
+      apiAvailable = true;
+      csrfToken = session.csrf || "";
+      storageIssue = "";
+      if (session.authenticated) {
+        await finishAuthentication(session);
+        return;
+      }
+    } catch (error) {
+      if (error.payload?.authenticated) {
+        storageMode = "locked";
+        storageIssue = "Your account server is temporarily unavailable. Account data remains in SQLite; browser storage is not being used as a fallback.";
+      } else {
+        storageIssue = "The PHP account service is unavailable here. You can still use local browser storage; sign-in requires PHP hosting with SQLite enabled.";
+      }
+    }
+    renderAuthControls();
+    renderAll();
+  }
+  function openAuthDialog() {
+    $("#auth-status").textContent = apiAvailable ? "" : "Accounts are unavailable on this static host. Upload the app to PHP hosting with SQLite enabled.";
+    $("#auth-status").classList.toggle("auth-error", !apiAvailable);
+    $("#auth-dialog").showModal();
+    $("#auth-username").focus();
+  }
+  function setAuthFormMode(mode) {
+    const signup = mode === "signup";
+    $("#auth-form").dataset.mode = signup ? "signup" : "login";
+    $("#auth-title").textContent = signup ? "Create an account" : "Sign in";
+    $("#auth-submit").textContent = signup ? "Create account" : "Sign in";
+    $("#auth-switch").textContent = signup ? "Already have an account? Sign in" : "Need an account? Sign up";
+    $("#auth-password").autocomplete = signup ? "new-password" : "current-password";
+    $("#auth-password").minLength = signup ? 12 : 1;
+    $("#auth-help").textContent = signup
+      ? "Use a unique password with at least 12 characters. No email is collected, and there is no password reset. A brief browser proof-of-work helps slow automated sign-ups."
+      : "Accounts use a username and password. There is no email address or password recovery, so keep a backup.";
+    $("#auth-website").value = "";
+    $("#auth-status").textContent = "";
+    $("#auth-status").classList.remove("auth-error");
+  }
+  async function solveSignupWork(nonce, bits, status) {
+    if (!globalThis.crypto?.subtle) throw new Error("This browser does not support the sign-up proof-of-work. Update your browser and try again.");
+    const encoder = new TextEncoder();
+    const prefix = encoder.encode(`${nonce}:`);
+    const maxCounter = 50_000_000;
+    for (let counter = 0; counter < maxCounter; counter += 1) {
+      const suffix = encoder.encode(String(counter));
+      const input = new Uint8Array(prefix.length + suffix.length);
+      input.set(prefix);
+      input.set(suffix, prefix.length);
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
+      const valid = bits === 18
+        ? digest[0] === 0 && digest[1] === 0 && (digest[2] & 0xc0) === 0
+        : digest[0] === 0 && digest[1] === 0;
+      if (valid) return String(counter);
+      if (counter > 0 && counter % 1024 === 0) {
+        status.textContent = `Completing a small anti-bot check… ${Math.floor(counter / 1024)}k attempts`;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+    throw new Error("The sign-up check took too long. Please try again.");
+  }
+  async function submitAuth(event) {
+    event.preventDefault();
+    if (!apiAvailable) {
+      $("#auth-status").textContent = "The PHP account service is not available. Deploy to PHP hosting with SQLite enabled.";
+      $("#auth-status").classList.add("auth-error");
+      return;
+    }
+    const signup = $("#auth-form").dataset.mode === "signup";
+    const status = $("#auth-status");
+    const submit = $("#auth-submit");
+    const username = $("#auth-username").value.trim();
+    const password = $("#auth-password").value;
+    submit.disabled = true;
+    $("#auth-switch").disabled = true;
+    status.classList.remove("auth-error");
+    status.textContent = signup ? "Preparing sign-up…" : "Signing in…";
+    try {
+      const body = { username, password };
+      if (signup) {
+        body.website = $("#auth-website").value;
+        const challenge = await apiRequest("challenge");
+        const challengeStarted = Date.now();
+        status.textContent = "Completing a small anti-bot check…";
+        body.work = await solveSignupWork(challenge.nonce, challenge.bits, status);
+        const remainingChallengeAge = 1200 - (Date.now() - challengeStarted);
+        if (remainingChallengeAge > 0) await new Promise((resolve) => setTimeout(resolve, remainingChallengeAge));
+      }
+      const payload = await apiRequest(signup ? "register" : "login", { method: "POST", body });
+      await finishAuthentication(payload);
+      showToast(`Signed in as ${payload.username}.`);
+    } catch (error) {
+      status.textContent = error.message || "Could not sign in.";
+      status.classList.add("auth-error");
+      if (signup && error.status === 400 && error.message.includes("anti-bot")) {
+        status.textContent += " Submit again to get a fresh challenge.";
+      }
+    } finally {
+      submit.disabled = false;
+      $("#auth-switch").disabled = false;
+    }
+  }
+  async function signOut() {
+    try {
+      const session = await apiRequest("logout", { method: "POST" });
+      csrfToken = session.csrf || "";
+      storageMode = "local";
+      signedInUser = "";
+      const local = freshStorage();
+      state = local.data;
+      storageBlocked = local.blocked;
+      storageIssue = local.issue;
+      renderAuthControls();
+      renderAll();
+      showToast("Signed out. This browser's local data is active.");
+    } catch (error) {
+      showError(error.message || "Could not sign out. Your account session is still active.");
+    }
+  }
+
   const quickDialog = $("#quick-dialog");
   function openQuickLog() {
     if (quickDialog.open) return;
@@ -410,7 +659,7 @@
     const total = minutes * count;
     $("#effort-preview").textContent = `${total.toLocaleString()} min${total >= 60 ? ` · ${(total / 60).toFixed(1)} h` : ""}`;
   }
-  function saveQuickEntry(event) {
+  async function saveQuickEntry(event) {
     event.preventDefault();
     if (!selectedQuickActivity) return;
     const count = Number($("#entry-count").value);
@@ -432,10 +681,12 @@
     };
     const next = clone(state);
     next.entries.push(entry);
-    if (persist(next)) {
+    const submit = event.submitter || $("#quick-entry-form button[type='submit']");
+    if (submit) submit.disabled = true;
+    if (await persist(next)) {
       closeQuickLog();
       showToast(`Activity logged · ${entry.minutes * entry.count} estimated minutes`);
-    }
+    } else if (submit?.isConnected) submit.disabled = false;
   }
 
   function downloadFile(filename, contents, type) {
@@ -493,7 +744,7 @@
           updateImportStatus("Could not save the backup to this browser. Your existing stored data was not replaced.", true);
           return;
         }
-      } else if (persist(candidate)) {
+      } else if (await persist(candidate)) {
         updateImportStatus("Backup restored.");
         showToast("Backup restored.");
       } else {
@@ -506,7 +757,7 @@
     }
   }
 
-  document.addEventListener("click", (event) => {
+  document.addEventListener("click", async (event) => {
     const pageButton = event.target.closest("[data-page]");
     if (pageButton) {
       const page = pageButton.dataset.page;
@@ -564,7 +815,7 @@
         input.focus();
         return;
       }
-      update((next) => {
+      await update((next) => {
         const activity = next.activities.find((item) => item.id === id);
         if (!activity) throw new Error("That activity is no longer available.");
         activity.minutes = minutes;
@@ -577,7 +828,7 @@
       const activity = state.activities.find((item) => item.id === id);
       if (!activity || activity.isDefault) return;
       if (!window.confirm(`Delete “${activity.name}” from the activity library? Existing entries are retained.`)) return;
-      update((next) => { next.activities = next.activities.filter((item) => item.id !== id); }, "Custom activity deleted.");
+      await update((next) => { next.activities = next.activities.filter((item) => item.id !== id); }, "Custom activity deleted.");
       return;
     }
     const deleteEntry = event.target.closest("[data-delete-entry]");
@@ -586,7 +837,7 @@
       if (!entry || !window.confirm(`Delete this “${entry.name}” entry?`)) return;
       const next = clone(state);
       next.entries = next.entries.filter((item) => item.id !== entry.id);
-      if (persist(next)) {
+      if (await persist(next)) {
         lastDeleted = entry;
         renderHistory();
         showToast("Entry deleted.");
@@ -610,7 +861,7 @@
       else $("#effort-preview").textContent = "Enter a valid count";
     }
   });
-  $("#quick-entry").addEventListener("submit", (event) => {
+  $("#quick-entry").addEventListener("submit", async (event) => {
     if (event.target.id === "quick-entry-form") saveQuickEntry(event);
   });
   document.addEventListener("keydown", (event) => {
@@ -620,24 +871,24 @@
     }
   });
 
-  $("#date-range").addEventListener("change", (event) => {
-    update((next) => { next.settings.dashboardRange = event.target.value; });
+  $("#date-range").addEventListener("change", async (event) => {
+    await update((next) => { next.settings.dashboardRange = event.target.value; });
   });
-  $("#range-from").addEventListener("change", (event) => {
+  $("#range-from").addEventListener("change", async (event) => {
     if (event.target.value && $("#range-to").value && event.target.value > $("#range-to").value) {
       showError("The start date must be on or before the end date.");
       event.target.value = state.settings.customFrom;
       return;
     }
-    update((next) => { next.settings.customFrom = event.target.value; });
+    await update((next) => { next.settings.customFrom = event.target.value; });
   });
-  $("#range-to").addEventListener("change", (event) => {
+  $("#range-to").addEventListener("change", async (event) => {
     if (event.target.value && $("#range-from").value && event.target.value < $("#range-from").value) {
       showError("The end date must be on or after the start date.");
       event.target.value = state.settings.customTo;
       return;
     }
-    update((next) => { next.settings.customTo = event.target.value; });
+    await update((next) => { next.settings.customTo = event.target.value; });
   });
   ["history-search", "history-from", "history-to", "history-activity", "history-category"].forEach((id) => {
     $(`#${id}`).addEventListener(id === "history-search" ? "input" : "change", renderHistory);
@@ -647,18 +898,18 @@
     $("#sort-date span").textContent = sortDescending ? "↓" : "↑";
     renderHistory();
   });
-  $("#undo-delete").addEventListener("click", () => {
+  $("#undo-delete").addEventListener("click", async () => {
     if (!lastDeleted) return;
     const deleted = lastDeleted;
     const next = clone(state);
     next.entries.push(deleted);
-    if (persist(next)) {
+    if (await persist(next)) {
       lastDeleted = null;
       renderHistory();
       showToast("Entry restored.");
     }
   });
-  $("#add-activity-form").addEventListener("submit", (event) => {
+  $("#add-activity-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const name = $("#new-activity-name").value.trim();
     const category = $("#new-activity-category").value;
@@ -672,18 +923,30 @@
       $("#new-activity-name").focus();
       return;
     }
-    if (update((next) => next.activities.push({ id: makeId(), name, category, minutes, isDefault: false }), "Custom activity added.")) {
+    if (await update((next) => next.activities.push({ id: makeId(), name, category, minutes, isDefault: false }), "Custom activity added.")) {
       event.target.reset();
       $("#new-activity-minutes").value = "5";
     }
   });
-  $("#restore-defaults").addEventListener("click", () => {
+  $("#restore-defaults").addEventListener("click", async () => {
     if (!window.confirm("Restore the standard activity library? This removes custom activities from the library but keeps all historical entries. Download a backup first if you may want to keep custom activity definitions.")) return;
-    update((next) => { next.activities = defaults(); }, "Default activities restored.");
+    await update((next) => { next.activities = defaults(); }, "Default activities restored.");
   });
+  $("#auth-close").addEventListener("click", () => $("#auth-dialog").close());
+  $("#auth-switch").addEventListener("click", () => {
+    setAuthFormMode($("#auth-form").dataset.mode === "signup" ? "login" : "signup");
+  });
+  $("#auth-form").addEventListener("submit", submitAuth);
+  $("#account-open").addEventListener("click", () => {
+    setAuthFormMode("login");
+    openAuthDialog();
+  });
+  $("#account-logout").addEventListener("click", signOut);
   $("#export-csv").addEventListener("click", exportCsv);
   $("#export-json").addEventListener("click", exportJson);
   $("#import-file").addEventListener("change", (event) => importJsonFile(event.target.files?.[0]));
 
-  renderAll();
+  renderAuthControls();
+  setAuthFormMode("login");
+  initializeAccountMode();
 })();
