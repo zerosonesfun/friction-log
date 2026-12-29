@@ -171,7 +171,8 @@ input::placeholder, textarea::placeholder { color: #9a9d95; }
 
 .history-panel { padding: 17px 18px 12px; }
 .filter-grid { display: grid; grid-template-columns: minmax(200px, 1.5fr) repeat(4, minmax(108px, .75fr)); gap: 10px; align-items: end; padding-bottom: 16px; }
-.filter-grid input, .filter-grid select { width: 100%; }
+.filter-grid label { min-width: 0; }
+.filter-grid input, .filter-grid select { width: 100%; min-width: 0; max-width: 100%; }
 .table-wrap { width: 100%; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 11px; }
 th { padding: 11px 9px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 10px; font-weight: 600; text-align: left; white-space: nowrap; }
