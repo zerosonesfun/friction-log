@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f3ee">
+  <meta name="description" content="A quiet, local-first tool for measuring recruiting operational friction.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23315b43'/%3E%3Ctext x='10' y='24' fill='white' font-size='24' font-family='Georgia'%3EF%3C/text%3E%3C/svg%3E">
+  <title>Friction Log</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#" data-page="dashboard" aria-label="Friction Log home">
+      <span class="brand-mark" aria-hidden="true">F</span>
+      <span>Friction Log</span>
+    </a>
+    <nav class="main-nav" aria-label="Main navigation">
+      <button class="nav-link active" type="button" data-page="dashboard">Dashboard</button>
+      <button class="nav-link" type="button" data-page="activities">Activities</button>
+      <button class="nav-link" type="button" data-page="export">Export</button>
+    </nav>
+    <div class="top-actions">
+      <span class="shortcut-hint" title="Works while this browser tab is active">⌥ ⇧ Space</span>
+      <button class="button button-primary quick-open" id="quick-open" type="button"><span aria-hidden="true">+</span> Quick Log</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div id="storage-warning" class="notice notice-warning" role="alert" hidden></div>
+    <div id="app-error" class="notice notice-error" role="alert" hidden></div>
+    <section id="page-dashboard" class="page" aria-labelledby="page-title">
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">RECRUITING OPERATIONS</p>
+          <h1 id="page-title">Friction, made visible.</h1>
+          <p class="page-intro">A clear view of the work around the work.</p>
+        </div>
+        <label class="range-control">Reporting period
+          <select id="date-range" aria-label="Reporting period">
+            <option value="this-month">This month</option>
+            <option value="last-month">Last month</option>
+            <option value="90-days">Last 90 days</option>
+            <option value="this-year">This year</option>
+            <option value="all-time">All time</option>
+            <option value="custom">Custom range</option>
+          </select>
+        </label>
+      </div>
+      <div class="custom-range" id="custom-range" hidden>
+        <label>From <input type="date" id="range-from"></label>
+        <label>To <input type="date" id="range-to"></label>
+      </div>
+
+      <section class="summary-grid" aria-label="Summary metrics">
+        <article class="metric">
+          <p class="metric-label">Estimated effort</p>
+          <p class="metric-value" id="metric-effort">0 <span>min</span></p>
+          <p class="metric-note">For selected period</p>
+        </article>
+        <article class="metric">
+          <p class="metric-label">Activities logged</p>
+          <p class="metric-value" id="metric-entries">0</p>
+          <p class="metric-note">Individual log entries</p>
+        </article>
+        <article class="metric">
+          <p class="metric-label">Estimated effort all time</p>
+          <p class="metric-value" id="metric-all-time">0 <span>min</span></p>
+          <p class="metric-note">Across all recorded entries</p>
+        </article>
+        <article class="metric">
+          <p class="metric-label">Most frequent activity</p>
+          <p class="metric-value metric-activity" id="metric-common">—</p>
+          <p class="metric-note" id="metric-common-note">No activity logged yet</p>
+        </article>
+      </section>
+
+      <div class="dashboard-grid">
+        <section class="panel breakdown-panel" aria-labelledby="breakdown-title">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">WHERE IT GOES</p>
+              <h2 id="breakdown-title">Activity breakdown</h2>
+            </div>
+            <span class="section-unit">Estimated effort · minutes</span>
+          </div>
+          <div id="breakdown" class="breakdown-list"></div>
+        </section>
+        <section class="panel recent-panel" aria-labelledby="recent-title">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">LATEST ENTRIES</p>
+              <h2 id="recent-title">Recent activity</h2>
+            </div>
+            <button type="button" class="text-button" data-page="activities">View all <span aria-hidden="true">→</span></button>
+          </div>
+          <div id="recent-list" class="recent-list"></div>
+        </section>
+      </div>
+      <p class="measurement-note"><strong>Estimated effort</strong> uses standardized minutes, not elapsed waiting time or verified hours worked.</p>
+    </section>
+
+    <section id="page-activities" class="page" aria-labelledby="activities-title" hidden>
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">YOUR RECORD</p>
+          <h1 id="activities-title">Activity history</h1>
+          <p class="page-intro">Search and review the operational work you have logged.</p>
+        </div>
+        <button class="button button-primary" type="button" data-open-quick>+ Quick Log</button>
+      </div>
+      <section class="panel history-panel">
+        <div class="filter-grid">
+          <label class="filter-search">Search
+            <input id="history-search" type="search" placeholder="Activity, category, reason or note">
+          </label>
+          <label>From <input id="history-from" type="date"></label>
+          <label>To <input id="history-to" type="date"></label>
+          <label>Activity <select id="history-activity"><option value="">All activities</option></select></label>
+          <label>Category <select id="history-category"><option value="">All categories</option></select></label>
+        </div>
+        <div id="undo-row" class="undo-row" hidden>
+          <span>Entry deleted.</span><button type="button" class="text-button" id="undo-delete">Undo</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th><button type="button" class="sort-button" id="sort-date">Date &amp; time <span aria-hidden="true">↓</span></button></th>
+              <th>Activity</th><th>Category</th><th>Reason</th><th class="numeric">Occurrences</th>
+              <th class="numeric">Standard min / occurrence</th><th class="numeric">Estimated total min</th><th>Notes</th><th>Actions</th>
+            </tr></thead>
+            <tbody id="history-body"></tbody>
+          </table>
+        </div>
+        <div class="empty-state" id="history-empty" hidden>
+          <p class="empty-title">No matching entries</p>
+          <p>Try a different search or date filter, or log an activity to get started.</p>
+          <button type="button" class="button button-secondary" data-open-quick>Log an activity</button>
+        </div>
+        <p id="history-count" class="table-footnote"></p>
+      </section>
+    </section>
+
+    <section id="page-library" class="page" aria-labelledby="library-title" hidden>
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">SETTINGS</p>
+          <h1 id="library-title">Activity library</h1>
+          <p class="page-intro">Set the standard estimate used for future logs. Existing entries keep their original values.</p>
+        </div>
+        <button type="button" class="button button-secondary" id="restore-defaults">Restore defaults</button>
+      </div>
+      <div class="panel library-panel">
+        <div id="library-list" class="library-list"></div>
+        <form id="add-activity-form" class="add-activity-form">
+          <h2>Add a custom activity</h2>
+          <div class="add-fields">
+            <label>Activity name <input id="new-activity-name" maxlength="80" required placeholder="e.g. Re-enter interview feedback"></label>
+            <label>Category
+              <select id="new-activity-category"></select>
+            </label>
+            <label>Standard minutes <input id="new-activity-minutes" type="number" min="1" max="600" step="1" value="5" required></label>
+            <button class="button button-primary" type="submit">Add activity</button>
+          </div>
+          <p class="form-help">Use a practical estimate between 1 and 600 minutes. Custom activity names must be unique.</p>
+        </form>
+      </div>
+    </section>
+
+    <section id="page-export" class="page" aria-labelledby="export-title" hidden>
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">YOUR DATA</p>
+          <h1 id="export-title">Export &amp; backup</h1>
+          <p class="page-intro">Take your records with you, or keep a copy before making changes.</p>
+        </div>
+      </div>
+      <div class="export-grid">
+        <section class="panel export-panel">
+          <p class="eyebrow">REPORTING</p>
+          <h2>Download activity CSV</h2>
+          <p>Export every logged entry with its historical activity name, category, estimate, occurrences, reason and notes.</p>
+          <button type="button" class="button button-primary" id="export-csv">Download CSV</button>
+        </section>
+        <section class="panel export-panel">
+          <p class="eyebrow">PORTABLE BACKUP</p>
+          <h2>JSON backup</h2>
+          <p>Includes your activity library, entries and settings. Store the file somewhere you can find it again.</p>
+          <button type="button" class="button button-primary" id="export-json">Download backup</button>
+        </section>
+        <section class="panel export-panel restore-panel">
+          <p class="eyebrow">RESTORE</p>
+          <h2>Restore from backup</h2>
+          <p>Importing replaces all current data in this browser. Download a backup first if you may need these records.</p>
+          <label class="file-label">Choose JSON backup <input type="file" id="import-file" accept="application/json,.json"></label>
+          <p class="form-help" id="import-status" role="status"></p>
+        </section>
+      </div>
+      <aside class="privacy-note">
+        <p class="eyebrow">LOCAL BY DESIGN</p>
+        <p><strong>Your data stays in this browser. It is not uploaded to a server.</strong> Friction Log has no account, analytics or cloud connection. Clearing browser data or changing devices may remove access to your records unless you export a backup.</p>
+      </aside>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <span>Friction Log <span class="footer-divider">/</span> A small tool for the work around the work.</span>
+    <span>Local data only</span>
+  </footer>
+
+  <dialog id="quick-dialog" aria-labelledby="quick-title">
+    <div class="dialog-frame">
+      <div class="dialog-header">
+        <div>
+          <p class="eyebrow">QUICK LOG</p>
+          <h2 id="quick-title">Choose an activity</h2>
+        </div>
+        <button type="button" class="icon-button" id="quick-close" aria-label="Close quick log">×</button>
+      </div>
+      <div id="quick-picker">
+        <label class="quick-search">Find an activity
+          <input id="quick-search" type="search" placeholder="Search activities…" autocomplete="off">
+        </label>
+        <div id="quick-activity-list" class="quick-activity-list" role="listbox" aria-label="Available activities"></div>
+        <p class="dialog-footnote">Standard minutes estimate active effort, not elapsed waiting time.</p>
+      </div>
+      <div id="quick-entry" hidden></div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>
