@@ -123,6 +123,14 @@ input, select, textarea {
   color: var(--ink);
   font-size: 12px;
 }
+select {
+  appearance: none;
+  padding-right: 32px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='m1 1 4 4 4-4' fill='none' stroke='%2362675f' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  background-size: 10px 6px;
+}
 textarea { min-height: 70px; resize: vertical; }
 input::placeholder, textarea::placeholder { color: #9a9d95; }
 .range-control { display: grid; gap: 6px; min-width: 157px; }
@@ -253,7 +261,7 @@ dialog::backdrop { background: #20231f66; }
 .dialog-header { display: flex; align-items: flex-start; justify-content: space-between; padding: 20px 22px 15px; border-bottom: 1px solid var(--line); }
 .dialog-header .eyebrow { margin-bottom: 5px; }
 .dialog-header h2 { font-size: 22px; }
-.icon-button { width: 29px; height: 29px; border: 1px solid var(--line); border-radius: 3px; background: white; cursor: pointer; color: #62675f; font-size: 20px; line-height: 1; }
+.icon-button { width: 29px; height: 29px; padding: 0; border: 1px solid var(--line); border-radius: 3px; display: inline-flex; align-items: center; justify-content: center; background: white; cursor: pointer; color: #62675f; font-size: 20px; line-height: 1; }
 .icon-button:hover { background: #f5f4ef; }
 #quick-picker { min-height: 0; padding: 16px 22px 19px; }
 .quick-search { display: grid; gap: 6px; }
