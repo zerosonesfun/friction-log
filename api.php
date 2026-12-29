@@ -87,7 +87,8 @@ function database(): PDO
         CREATE TABLE IF NOT EXISTS user_data (
             user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
             data_json TEXT NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 1
         );
         CREATE TABLE IF NOT EXISTS app_meta (
             meta_key TEXT PRIMARY KEY,
@@ -99,6 +100,10 @@ function database(): PDO
             attempts INTEGER NOT NULL
         );'
     );
+    $columns = $db->query('PRAGMA table_info(user_data)')->fetchAll();
+    if (!in_array('revision', array_column($columns, 'name'), true)) {
+        $db->exec('ALTER TABLE user_data ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
+    }
     $db->exec('PRAGMA journal_mode = WAL');
     @chmod($directory . '/friction-log.sqlite', 0600);
 
@@ -106,6 +111,11 @@ function database(): PDO
     if (!is_string($key)) {
         $insert = $db->prepare('INSERT OR IGNORE INTO app_meta (meta_key, meta_value) VALUES (?, ?)');
         $insert->execute(['rate_key', bin2hex(random_bytes(32))]);
+    }
+    $dummyHash = $db->query("SELECT meta_value FROM app_meta WHERE meta_key = 'dummy_password_hash'")->fetchColumn();
+    if (!is_string($dummyHash)) {
+        $insert = $db->prepare('INSERT OR IGNORE INTO app_meta (meta_key, meta_value) VALUES (?, ?)');
+        $insert->execute(['dummy_password_hash', password_hash(bin2hex(random_bytes(32)), PASSWORD_DEFAULT)]);
     }
     return $db;
 }
@@ -279,12 +289,13 @@ function validDate(string $value): bool
 
 function accountData(PDO $db, int $userId): array
 {
-    $stmt = $db->prepare('SELECT data_json FROM user_data WHERE user_id = ?');
+    $stmt = $db->prepare('SELECT data_json, revision FROM user_data WHERE user_id = ?');
     $stmt->execute([$userId]);
-    $json = $stmt->fetchColumn();
+    $row = $stmt->fetch();
     return [
-        'hasData' => is_string($json),
-        'data' => is_string($json) ? json_decode($json, true) : null,
+        'hasData' => is_array($row),
+        'revision' => is_array($row) ? (int)$row['revision'] : 0,
+        'data' => is_array($row) ? json_decode($row['data_json'], true) : null,
     ];
 }
 
@@ -428,8 +439,9 @@ if ($action === 'login') {
     $stmt = $db->prepare('SELECT id, username, password_hash FROM users WHERE username_key = ?');
     $stmt->execute([strtolower($username)]);
     $user = $stmt->fetch();
-    if (!$user || !password_verify($password, (string)$user['password_hash'])) {
-        usleep(150000);
+    $dummyHash = (string)$db->query("SELECT meta_value FROM app_meta WHERE meta_key = 'dummy_password_hash'")->fetchColumn();
+    $passwordMatches = password_verify($password, $user ? (string)$user['password_hash'] : $dummyHash);
+    if (!$user || !$passwordMatches) {
         respond(401, ['error' => 'Username or password is incorrect.']);
     }
     if (password_needs_rehash((string)$user['password_hash'], PASSWORD_DEFAULT)) {
@@ -442,16 +454,44 @@ if ($action === 'login') {
 if ($action === 'save') {
     $user = authenticatedUser($db);
     $data = validateData($input['data'] ?? null);
+    $expectedRevision = $input['revision'] ?? null;
+    if (!is_int($expectedRevision) || $expectedRevision < 0) {
+        respond(422, ['error' => 'A valid account data revision is required.']);
+    }
     $json = json_encode($data, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     if (!is_string($json)) {
         respond(422, ['error' => 'Activity data could not be encoded.']);
     }
-    $stmt = $db->prepare(
-        'INSERT INTO user_data (user_id, data_json, updated_at) VALUES (?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at'
-    );
-    $stmt->execute([(int)$user['id'], $json, time()]);
-    respond(200, ['saved' => true]);
+    $db->exec('BEGIN IMMEDIATE');
+    $check = $db->prepare('SELECT revision FROM user_data WHERE user_id = ?');
+    $check->execute([(int)$user['id']]);
+    $storedRevision = $check->fetchColumn();
+    $actualRevision = $storedRevision === false ? 0 : (int)$storedRevision;
+    if ($expectedRevision !== $actualRevision) {
+        $db->rollBack();
+        respond(409, [
+            'error' => 'This account changed in another tab or device. Reload before saving again to avoid overwriting newer data.',
+            'revision' => $actualRevision,
+        ]);
+    }
+    if ($actualRevision === 0) {
+        $stmt = $db->prepare('INSERT INTO user_data (user_id, data_json, updated_at, revision) VALUES (?, ?, ?, 1)');
+        $stmt->execute([(int)$user['id'], $json, time()]);
+        $newRevision = 1;
+    } else {
+        $stmt = $db->prepare('UPDATE user_data SET data_json = ?, updated_at = ?, revision = revision + 1 WHERE user_id = ? AND revision = ?');
+        $stmt->execute([$json, time(), (int)$user['id'], $expectedRevision]);
+        if ($stmt->rowCount() !== 1) {
+            $db->rollBack();
+            respond(409, [
+                'error' => 'This account changed in another tab or device. Reload before saving again to avoid overwriting newer data.',
+                'revision' => $actualRevision,
+            ]);
+        }
+        $newRevision = $actualRevision + 1;
+    }
+    $db->commit();
+    respond(200, ['saved' => true, 'revision' => $newRevision]);
 }
 
 if ($action === 'logout') {
