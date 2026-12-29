@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Billy Wilcosky
 Options -Indexes
 
 <IfModule mod_headers.c>
